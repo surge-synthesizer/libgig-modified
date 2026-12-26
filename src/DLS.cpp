@@ -622,6 +622,8 @@ namespace DLS {
             Gain           = wsmp->ReadInt32();
             SamplerOptions = wsmp->ReadUint32();
             SampleLoops    = wsmp->ReadUint32();
+            const file_offset_t maxLoops = wsmp->GetSize() / sizeof(sample_loop_t);
+            if (SampleLoops > maxLoops) SampleLoops = (uint32_t) maxLoops;
         } else { // 'wsmp' chunk missing
             uiHeaderSize   = 20;
             UnityNote      = 60;
@@ -632,7 +634,7 @@ namespace DLS {
         }
         NoSampleDepthTruncation = SamplerOptions & F_WSMP_NO_TRUNCATION;
         NoSampleCompression     = SamplerOptions & F_WSMP_NO_COMPRESSION;
-        pSampleLoops            = (SampleLoops) ? new sample_loop_t[SampleLoops] : NULL;
+        pSampleLoops            = (SampleLoops) ? new sample_loop_t[SampleLoops]() : NULL;
         if (SampleLoops) {
             wsmp->SetPos(uiHeaderSize);
             for (uint32_t i = 0; i < SampleLoops; i++) {
@@ -819,7 +821,7 @@ namespace DLS {
             FrameSize              = (BitDepth / 8) * Channels;
             BlockAlign             = FrameSize;
         }
-        SamplesTotal = (pCkData) ? (FormatTag == DLS_WAVE_FORMAT_PCM) ? pCkData->GetSize() / FrameSize
+        SamplesTotal = (pCkData) ? (FormatTag == DLS_WAVE_FORMAT_PCM && FrameSize) ? pCkData->GetSize() / FrameSize
                                                                       : 0
                                  : 0;
     }
@@ -1610,8 +1612,10 @@ namespace DLS {
 
             WavePoolHeaderSize = ptbl->ReadUint32();
             WavePoolCount  = ptbl->ReadUint32();
-            pWavePoolTable = new uint32_t[WavePoolCount];
-            pWavePoolTableHi = new uint32_t[WavePoolCount];
+            const file_offset_t maxCount = ptbl->GetSize() / sizeof(uint32_t);
+            if (WavePoolCount > maxCount) WavePoolCount = (uint32_t) maxCount;
+            pWavePoolTable = new uint32_t[WavePoolCount]();
+            pWavePoolTableHi = new uint32_t[WavePoolCount]();
             ptbl->SetPos(WavePoolHeaderSize);
 
             // Check for 64 bit offsets (used in gig v3 files)

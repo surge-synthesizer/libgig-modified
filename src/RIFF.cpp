@@ -225,6 +225,11 @@ std::wstring utf8ToWS(const std::string &s)
             std::cout << "ckSize=" << ullCurrentChunkSize << " ";
             std::cout << "bEndianNative=" << pFile->bEndianNative << std::endl;
             #endif // DEBUG_RIFF
+            // a damaged header can claim more than the file holds
+            const file_offset_t fileSize = pFile->GetCurrentFileSize();
+            const file_offset_t bodyPos  = filePos + CHUNK_HEADER_SIZE(pFile->FileOffsetSize);
+            const file_offset_t maxSize  = (fileSize > bodyPos) ? fileSize - bodyPos : 0;
+            if (ullCurrentChunkSize > maxSize) ullCurrentChunkSize = maxSize;
             ullNewChunkSize = ullCurrentChunkSize;
         }
     }

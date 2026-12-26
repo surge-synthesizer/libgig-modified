@@ -193,7 +193,19 @@ Sample::Sample(File *file, RIFF::Chunk *ck, RIFF::Chunk *pCkSmpl, RIFF::Chunk *p
     SampleLink = ck->ReadInt16();
     SampleType = ck->ReadInt16();
 
-    if (Start > End || !pCkSmpl || pCkSmpl->GetSize() <= End)
+    if (pCkSmpl)
+    {
+        // Start and End are frames; trim rather than refuse the whole file
+        const RIFF::file_offset_t frames = pCkSmpl->GetSize() / 2;
+        if (End > frames)
+        {
+            End = (uint32_t)frames;
+            if (Start > End)
+                Start = End;
+        }
+    }
+
+    if (Start > End || !pCkSmpl)
     {
         throw Exception("Broken SF2 file (invalid sample info)");
     }
@@ -1289,6 +1301,10 @@ File::File(RIFF::File *pRIFF)
     }
 
     pInfo = new Info(pRIFF);
+    if (!pInfo->pVer)
+    {
+        throw Exception("Broken SF2 file (missing version)");
+    }
     if (pInfo->pVer->Major != 2)
     {
         throw Exception("Unsupported version: " + ToString(pInfo->pVer->Major));
@@ -1319,7 +1335,7 @@ File::File(RIFF::File *pRIFF)
         throw Exception("Broken SF2 file (missing pdta)");
     }
 
-    RIFF::Chunk *ck = lstPDTA->GetSubChunk(CHUNK_ID_PHDR);
+    RIFF::Chunk *ck = GetMandatoryChunk(lstPDTA, CHUNK_ID_PHDR);
     if (ck->GetSize() < 38)
     {
         throw Exception("Broken SF2 file (broken phdr)");
@@ -1445,7 +1461,7 @@ File::File(RIFF::File *pRIFF)
     // std::cout << "Instrument gen lists: " << InstGenLists.size() << std::endl;
 
     ck = GetMandatoryChunk(lstPDTA, CHUNK_ID_SHDR);
-    if ((ck->GetSize() % 46))
+    if (ck->GetSize() < 46 || (ck->GetSize() % 46))
     {
         throw Exception("Broken SF2 file (broken shdr)");
     }

@@ -244,7 +244,7 @@ namespace sf2 {
 
     class Info {
         public:
-            Version*  pVer;          ///< <ifil-ck>   ; Refers to the version of the Sound Font RIFF file
+            Version*  pVer = NULL;   ///< <ifil-ck>   ; Refers to the version of the Sound Font RIFF file
             String    SoundEngine;   ///< <isng-ck>   ; Refers to the target Sound Engine
             String    BankName;      ///< <INAM-ck>   ; Refers to the Sound Font Bank Name
             String    RomName;       ///< [<irom-ck>] ; Refers to the Sound ROM Name

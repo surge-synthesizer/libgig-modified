@@ -464,10 +464,12 @@ namespace {
         RAMCache.pStart            = NULL;
         RAMCache.NullExtensionSize = 0;
 
-        if (BitDepth > 24) throw gig::Exception("Only samples up to 24 bit supported");
+        // keep an unusable sample as an empty one, so the indices of later samples don't move
+        const bool usable = pCkData && FrameSize && BitDepth <= 24;
+        if (!usable) SamplesTotal = 0;
 
         RIFF::Chunk* ewav = waveList->GetSubChunk(CHUNK_ID_EWAV);
-        Compressed        = ewav;
+        Compressed        = ewav && usable;
         Dithered          = false;
         TruncatedBits     = 0;
         if (Compressed) {
@@ -479,7 +481,11 @@ namespace {
                 ewav->SetPos(Channels == 2 ? 84 : 64);
                 TruncatedBits = ewav->ReadInt32();
             }
-            ScanCompressedSample();
+            try {
+                ScanCompressedSample();
+            } catch (const RIFF::Exception&) {
+                SamplesTotal = 0;
+            }
         }
 
         // we use a buffer for decompression and for truncating 24 bit samples to 16 bit
@@ -640,6 +646,9 @@ namespace {
         SamplesPerFrame = BitDepth == 24 ? 256 : 2048;
         WorstCaseFrameSize = SamplesPerFrame * FrameSize + Channels; // +Channels for compression flag
 
+        // the modes above 1 are 24 bit only
+        const int maxMode = BitDepth == 24 ? 5 : 1;
+
         // Scanning
         pCkData->SetPos(0);
         if (Channels == 2) { // Stereo
@@ -650,12 +659,13 @@ namespace {
 
                 const int mode_l = pCkData->ReadUint8();
                 const int mode_r = pCkData->ReadUint8();
-                if (mode_l > 5 || mode_r > 5) throw gig::Exception("Unknown compression mode");
+                if (mode_l > maxMode || mode_r > maxMode) throw gig::Exception("Unknown compression mode");
                 const file_offset_t frameSize = bytesPerFrame[mode_l] + bytesPerFrame[mode_r];
 
                 if (pCkData->RemainingBytes() <= frameSize) {
-                    SamplesInLastFrame =
-                        ((pCkData->RemainingBytes() - headerSize[mode_l] - headerSize[mode_r]) << 3) /
+                    const file_offset_t headers = headerSize[mode_l] + headerSize[mode_r];
+                    SamplesInLastFrame = (pCkData->RemainingBytes() <= headers) ? 0 :
+                        ((pCkData->RemainingBytes() - headers) << 3) /
                         (bitsPerSample[mode_l] + bitsPerSample[mode_r]);
                     SamplesTotal += SamplesInLastFrame;
                     break;
@@ -669,12 +679,13 @@ namespace {
                 if (BitDepth != 24 || (i & 7) == 0) frameOffsets.push_back(pCkData->GetPos());
 
                 const int mode = pCkData->ReadUint8();
-                if (mode > 5) throw gig::Exception("Unknown compression mode");
+                if (mode > maxMode) throw gig::Exception("Unknown compression mode");
                 const file_offset_t frameSize = bytesPerFrame[mode];
 
                 if (pCkData->RemainingBytes() <= frameSize) {
-                    SamplesInLastFrame =
-                        ((pCkData->RemainingBytes() - headerSize[mode]) << 3) / bitsPerSample[mode];
+                    const file_offset_t header = headerSize[mode];
+                    SamplesInLastFrame = (pCkData->RemainingBytes() <= header) ? 0 :
+                        ((pCkData->RemainingBytes() - header) << 3) / bitsPerSample[mode];
                     SamplesTotal += SamplesInLastFrame;
                     break;
                 }
@@ -890,6 +901,7 @@ namespace {
      * @see                Read()
      */
     file_offset_t Sample::SetPos(file_offset_t SampleCount, RIFF::stream_whence_t Whence) {
+        if (!SamplesTotal) return 0;
         if (Compressed) {
             switch (Whence) {
                 case RIFF::stream_curpos:
@@ -924,6 +936,7 @@ namespace {
      * Returns the current position in the sample (in sample points).
      */
     file_offset_t Sample::GetPos() const {
+        if (!SamplesTotal) return 0;
         if (Compressed) return SamplePos;
         else            return pCkData->GetPos() / FrameSize;
     }
@@ -1138,7 +1151,7 @@ namespace {
      * @see                SetPos(), CreateDecompressionBuffer()
      */
     file_offset_t Sample::Read(void* pBuffer, file_offset_t SampleCount, buffer_t* pExternalDecompressionBuffer) {
-        if (SampleCount == 0) return 0;
+        if (SampleCount == 0 || SamplesTotal == 0) return 0;
         if (!Compressed) {
             if (BitDepth == 24) {
                 return pCkData->Read(pBuffer, SampleCount * FrameSize, 1) / FrameSize;
@@ -3319,7 +3332,8 @@ namespace {
         if (_3lnk) {
             _3lnk->SetPos(0);
 
-            DimensionRegions = _3lnk->ReadUint32();
+            DimensionRegions = std::min(_3lnk->ReadUint32(), uint32_t(256));
+            int totalBits = 0;
             for (int i = 0; i < dimensionBits; i++) {
                 dimension_t dimension = static_cast<dimension_t>(_3lnk->ReadUint8());
                 uint8_t     bits      = _3lnk->ReadUint8();
@@ -3334,6 +3348,9 @@ namespace {
                     pDimensionDefinitions[i].zone_size  = 0;
                 }
                 else { // active dimension
+                    totalBits += bits;
+                    if (totalBits > 8) throw gig::Exception("Region has more than 256 dimension regions");
+                    if (zones > (1 << bits)) zones = 1 << bits;
                     pDimensionDefinitions[i].dimension = dimension;
                     pDimensionDefinitions[i].bits      = bits;
                     pDimensionDefinitions[i].zones     = zones ? zones : 0x01 << bits; // = pow(2,bits)
@@ -3499,7 +3516,7 @@ namespace {
         if (_3prg) {
             int dimensionRegionNr = 0;
             RIFF::List* _3ewl = _3prg->GetFirstSubList();
-            while (_3ewl) {
+            while (_3ewl && dimensionRegionNr < 256) {
                 if (_3ewl->GetListType() == LIST_TYPE_3EWL) {
                     pDimensionRegions[dimensionRegionNr] = new DimensionRegion(this, _3ewl);
                     dimensionRegionNr++;
@@ -3535,7 +3552,9 @@ namespace {
         // loop through all dimension regions for all dimensions except the velocity dimension
         int dim[8] = { 0 };
         for (int i = 0 ; i < DimensionRegions ; i++) {
-            const int end = i + step * pDimensionDefinitions[veldim].zones;
+            // fewer regions in the file than its dimensions call for
+            if (!pDimensionRegions[i]) return;
+            const int end = std::min(i + step * pDimensionDefinitions[veldim].zones, 256);
 
             // create a velocity table for all cases where the velocity zone is zero
             if (pDimensionRegions[i]->DimensionUpperLimits[veldim] ||
@@ -3551,13 +3570,15 @@ namespace {
                 if (pDimensionRegions[i]->DimensionUpperLimits[veldim]) { // gig3
                     for (int k = i ; k < end ; k += step) {
                         DimensionRegion *d = pDimensionRegions[k];
-                        for (; tableidx <= d->DimensionUpperLimits[veldim] ; tableidx++) table[tableidx] = velocityZone;
+                        if (!d) break;
+                        for (; tableidx < 128 && tableidx <= d->DimensionUpperLimits[veldim] ; tableidx++) table[tableidx] = velocityZone;
                         velocityZone++;
                     }
                 } else { // gig2
                     for (int k = i ; k < end ; k += step) {
                         DimensionRegion *d = pDimensionRegions[k];
-                        for (; tableidx <= d->VelocityUpperLimit ; tableidx++) table[tableidx] = velocityZone;
+                        if (!d) break;
+                        for (; tableidx < 128 && tableidx <= d->VelocityUpperLimit ; tableidx++) table[tableidx] = velocityZone;
                         velocityZone++;
                     }
                 }
@@ -4982,7 +5003,11 @@ namespace {
                     if (rgn->GetListType() == LIST_TYPE_RGN) {
                         if (pProgress)
                             __notify_progress(pProgress, (float) pRegions->size() / (float) Regions);
-                        pRegions->push_back(new Region(this, rgn));
+                        try {
+                            pRegions->push_back(new Region(this, rgn));
+                        } catch (const RIFF::Exception& e) {
+                            std::cerr << "gig: skipping a broken region: " << e.Message << std::endl;
+                        }
                     }
                     rgn = lrgn->GetNextSubList();
                 }
